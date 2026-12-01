@@ -1,0 +1,32 @@
+{
+  "ruleVersion": "classroom-v1.0",
+  "dimensions": [
+    {
+      "key": "speeding",
+      "name": "Speeding",
+      "penaltyPerEvent": 5,
+      "bufferKmh": 5,
+      "durationSeconds": 5,
+      "description": "Speeding episode: speed above posted limit + 5 km/h sustained >= 5 s. Penalty -5 per distinct episode. Posted limit unavailable => no speeding judgement (report Sec 10)."
+    },
+    {
+      "key": "acceleration",
+      "name": "Hard Acceleration",
+      "penaltyPerEvent": 3,
+      "accelerationThreshold": 3.0,
+      "description": "Harsh acceleration event: longitudinal acceleration >= +3.0 m/s^2. Penalty -3 per event."
+    },
+    {
+      "key": "braking",
+      "name": "Hard Braking",
+      "penaltyPerEvent": 3,
+      "accelerationThreshold": -3.0,
+      "description": "Harsh braking event: longitudinal acceleration <= -3.0 m/s^2. Penalty -3 per event."
+    }
+  ],
+  "categories": [
+    { "name": "Low", "minScore": 80 },
+    { "name": "Medium", "minScore": 50 },
+    { "name": "High", "minScore": 0 }
+  ]
+}
