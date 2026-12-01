@@ -1,0 +1,210 @@
+"""行程分析 API（路由层）。
+
+对应 Azure Boards Task #59 `AnalyticsApiController - app/api/analytics.py`，
+对齐 C# `DriverAnalyticsNeon/Controllers/AnalyticsApiController.cs` 的五个接口：
+
+    POST /api/analytics/start            开始行程（可选车辆）
+    GET  /api/analytics/advance/{id}     推进一秒，返回最新评分
+    POST /api/analytics/end/{id}         结束行程，返回最终评分
+    GET  /api/analytics/latest/{id}      单个行程的最新评分
+    GET  /api/analytics/history          最近行程（员工全部 / 司机仅自己）
+
+约定（README）：
+  - 路由前缀 `/api`
+  - 鉴权头 `X-Auth-Token`，缺失或为空返回 401
+  - 错误响应 `{"message": "..."}`（由 `app.main` 的错误处理器统一包装）
+  - 响应字段 camelCase，时间 ISO 8601
+
+编排逻辑全部在 `SessionEngine`，本层只做参数校验、鉴权与序列化。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from app.models.session import DriverSession
+from app.models.snapshot import ScoreSnapshot
+from app.services.session_engine import SessionEngine
+
+_logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/analytics", tags=["analytics"])
+
+TOKEN_HEADER = "X-Auth-Token"
+
+
+# ---------------------------------------------------------------- 依赖
+
+
+def get_engine(request: Request) -> SessionEngine:
+    """从 app.state 取引擎实例（在 `app.main` 启动时装配）。"""
+    engine = getattr(request.app.state, "engine", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Analytics engine is not initialised.")
+    return engine
+
+
+async def require_token(
+    x_auth_token: str | None = Header(default=None, alias=TOKEN_HEADER),
+) -> str:
+    """校验 `X-Auth-Token` 存在且非空。
+
+    TODO（#52 AuthService 合并后）：换成查 AuthService 的真实会话，
+    并按角色限制司机只能看自己的行程。
+    """
+    if not x_auth_token or not x_auth_token.strip():
+        raise HTTPException(status_code=401, detail="Sign in to use the analytics API.")
+    return x_auth_token
+
+
+def _driver_for_token(request: Request, token: str) -> str | None:
+    """尝试把 token 解析成司机名；AuthService 未接入时返回 None（不过滤）。"""
+    auth = getattr(request.app.state, "auth", None)
+    lookup = getattr(auth, "get_session", None)
+    if not callable(lookup):
+        return None
+    try:
+        session = lookup(token)
+    except Exception:  # pragma: no cover - 依赖实现差异
+        return None
+    if session is None:
+        return None
+    return getattr(session, "name", None) or getattr(session, "driver_name", None)
+
+
+# ---------------------------------------------------------------- 请求模型
+
+
+class StartSessionRequest(BaseModel):
+    driverName: str | None = Field(default=None, description="司机名；缺省用 token 对应的司机")
+    vehicleId: str | None = Field(default=None, description="车辆 ID（可选）")
+    vehicleLabel: str | None = Field(default=None, description="车辆显示名（可选）")
+    driver_name: str | None = Field(default=None, exclude=True)
+
+    def resolved_driver(self) -> str | None:
+        return (self.driverName or self.driver_name or "").strip() or None
+
+
+# ---------------------------------------------------------------- 序列化
+
+
+def _session_payload(session: DriverSession | None) -> dict[str, Any] | None:
+    if session is None:
+        return None
+    to_dict = getattr(session, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+    return {
+        "sessionId": session.session_id,
+        "driverName": session.driver_name,
+        "startedAt": session.started_at.isoformat(),
+        "endedAt": session.ended_at.isoformat() if session.ended_at else None,
+        "isActive": session.is_active,
+        "status": getattr(session.status, "value", session.status),
+        "vehicleId": session.vehicle_id,
+        "vehicleLabel": session.vehicle_label,
+        "sampleDataFlag": session.sample_data_flag,
+        "finalScore": session.final_score,
+        "riskCategory": session.risk_category,
+        "sampleCount": session.sample_count,
+        "durationSeconds": session.duration_seconds,
+    }
+
+
+def _snapshot_payload(snapshot: ScoreSnapshot | None) -> dict[str, Any] | None:
+    if snapshot is None:
+        return None
+    to_dict = getattr(snapshot, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+    return None
+
+
+# ---------------------------------------------------------------- 接口
+
+
+@router.post("/start")
+async def start_session(
+    payload: StartSessionRequest,
+    request: Request,
+    token: str = Depends(require_token),
+    engine: SessionEngine = Depends(get_engine),
+) -> dict[str, Any]:
+    """开始一次行程，返回 session + 初始评分快照。"""
+    driver = payload.resolved_driver() or _driver_for_token(request, token) or "Driver"
+
+    trip = await engine.start_session(driver, payload.vehicleId, payload.vehicleLabel)
+    latest = await engine.get_latest(trip.session_id)
+    return {
+        "session": _session_payload(trip),
+        "latest": _snapshot_payload(latest),
+        "storageMode": engine.storage_mode,
+    }
+
+
+@router.get("/advance/{session_id}")
+async def advance(
+    session_id: str,
+    engine: SessionEngine = Depends(get_engine),
+    token: str = Depends(require_token),
+) -> dict[str, Any]:
+    """推进一秒（前端轮询此接口），返回最新评分。"""
+    snapshot = await engine.advance(session_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="Trip not found or already ended.")
+    return {
+        "snapshot": _snapshot_payload(snapshot),
+        "isActive": engine.is_active(session_id),
+        "storageMode": engine.storage_mode,
+    }
+
+
+@router.post("/end/{session_id}")
+async def end_session(
+    session_id: str,
+    engine: SessionEngine = Depends(get_engine),
+    token: str = Depends(require_token),
+) -> dict[str, Any]:
+    """结束行程，返回最终 session 与评分。"""
+    trip = await engine.end_session(session_id)
+    if trip is None:
+        raise HTTPException(status_code=404, detail="Trip not found or already ended.")
+    latest = await engine.get_latest(session_id)
+    return {
+        "session": _session_payload(trip),
+        "latest": _snapshot_payload(latest),
+        "storageMode": engine.storage_mode,
+    }
+
+
+@router.get("/latest/{session_id}")
+async def latest(
+    session_id: str,
+    engine: SessionEngine = Depends(get_engine),
+    token: str = Depends(require_token),
+) -> dict[str, Any]:
+    """单个行程的最新评分。"""
+    snapshot = await engine.get_latest(session_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="No snapshot found.")
+    return {"snapshot": _snapshot_payload(snapshot), "storageMode": engine.storage_mode}
+
+
+@router.get("/history")
+async def history(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+    engine: SessionEngine = Depends(get_engine),
+    token: str = Depends(require_token),
+) -> dict[str, Any]:
+    """最近行程列表。AuthService 未接入时返回全部（演示用）。"""
+    driver = _driver_for_token(request, token)
+    sessions = await engine.get_recent_sessions(limit, driver)
+    return {
+        "sessions": [_session_payload(s) for s in sessions],
+        "storageMode": engine.storage_mode,
+    }

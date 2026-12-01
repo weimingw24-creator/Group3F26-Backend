@@ -36,3 +36,21 @@ class DriverSession:
     risk_category: str | None = None
     sample_count: int = 0
     duration_seconds: float = 0.0
+
+    def to_dict(self) -> dict[str, object]:
+        """转成 camelCase 字典（API / 存储层共用，时间 ISO 8601）。"""
+        return {
+            "sessionId": self.session_id,
+            "driverName": self.driver_name,
+            "startedAt": self.started_at.isoformat(),
+            "endedAt": self.ended_at.isoformat() if self.ended_at else None,
+            "isActive": self.is_active,
+            "status": self.status.value if isinstance(self.status, TripStatus) else self.status,
+            "vehicleId": self.vehicle_id,
+            "vehicleLabel": self.vehicle_label,
+            "sampleDataFlag": self.sample_data_flag,
+            "finalScore": self.final_score,
+            "riskCategory": self.risk_category,
+            "sampleCount": self.sample_count,
+            "durationSeconds": self.duration_seconds,
+        }
