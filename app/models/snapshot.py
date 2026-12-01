@@ -89,12 +89,25 @@ class ScoreSnapshot:
             "hardAccelEvents": self.hard_accel_events,
             "hardBrakeEvents": self.hard_brake_events,
             "dimensions": [d.to_dict() for d in self.dimensions],
+            "latestGps": _gps_payload(self.latest_gps),
             "sampleCount": self.sample_count,
             "elapsedSeconds": self.elapsed_seconds,
         }
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False)
+
+
+def _gps_payload(value: Any) -> Any:
+    """把 latest_gps 转成可 JSON 化的字典：支持 GpsSample / dict / None。"""
+    if value is None:
+        return None
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+    if isinstance(value, dict):
+        return value
+    return value
 
 
 def _pick(data: dict[str, Any], *names: str, default: Any = None) -> Any:
