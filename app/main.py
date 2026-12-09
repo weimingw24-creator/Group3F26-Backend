@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse
 from app.api.analytics import router as analytics_router
 from app.api.drivers import router as drivers_router
 from app.api.auth import router as auth_router
+from app.api.vehicles import router as vehicles_router
 from app.services.drivers import DriverService
 from app.services.auth import AuthService
 from app.core.scoring import ScoringService
@@ -187,6 +188,7 @@ def create_app(driver_collection=None) -> FastAPI:
     app.include_router(analytics_router)
     app.include_router(drivers_router)
     app.include_router(auth_router)
+    app.include_router(vehicles_router)  # AB#57 / PBI #15
 
     @app.exception_handler(HTTPException)
     async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
