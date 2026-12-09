@@ -76,13 +76,19 @@ class _FallbackStorage:
         with self._lock:
             return self._snapshots.get(session_id)
 
+    def get_session(self, session_id: str) -> DriverSession | None:
+        with self._lock:
+            return self._sessions.get(session_id)
+
     def get_recent_sessions(
-        self, limit: int = 20, driver_name: str | None = None
+        self, limit: int = 20, driver_name: str | None = None, driver_id: str | None = None
     ) -> list[DriverSession]:
         with self._lock:
             sessions = list(self._sessions.values())
         if driver_name:
             sessions = [s for s in sessions if s.driver_name.lower() == driver_name.lower()]
+        if driver_id is not None:
+            sessions = [s for s in sessions if s.driver_id == driver_id]
         sessions.sort(key=lambda s: s.started_at, reverse=True)
         return sessions[: max(1, min(int(limit), 100))]
 

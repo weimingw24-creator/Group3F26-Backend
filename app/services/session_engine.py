@@ -86,6 +86,7 @@ class SessionEngine:
         driver_name: str,
         vehicle_id: str | None = None,
         vehicle_label: str | None = None,
+        driver_id: str | None = None,
     ) -> DriverSession:
         """开始一次新的驾驶行程（报告 UC05：驾驶员选择自己的车辆后开始）。"""
         now = datetime.now()
@@ -99,6 +100,7 @@ class SessionEngine:
             vehicle_id=vehicle_id,
             vehicle_label=vehicle_label,
             sample_data_flag=True,
+            driver_id=driver_id,
         )
 
         active = ActiveSession(session=session, rule_set=await _resolve(self._dimensions.get_rule_set()))
@@ -216,10 +218,25 @@ class SessionEngine:
         return await _resolve(self._storage.get_latest_dimension(session_id))
 
     async def get_recent_sessions(
-        self, limit: int = 20, driver_name: str | None = None
+        self,
+        limit: int = 20,
+        driver_name: str | None = None,
+        driver_id: str | None = None,
     ) -> list[DriverSession]:
         """获取最近的历史行程。员工可看全部；司机只看自己的（报告 UC11 授权边界）。"""
-        return await _resolve(self._storage.get_recent_sessions(limit, driver_name))
+        if driver_id is None:
+            return await _resolve(self._storage.get_recent_sessions(limit, driver_name))
+        return await _resolve(self._storage.get_recent_sessions(limit, driver_name, driver_id))
+
+    async def get_session(self, session_id: str) -> DriverSession | None:
+        """One trip by id: the live one if it is still running, else the stored one."""
+        active = self._active.get(session_id)
+        if active is not None:
+            return active.session
+        lookup = getattr(self._storage, "get_session", None)
+        if not callable(lookup):
+            return None
+        return await _resolve(lookup(session_id))
 
     def is_active(self, session_id: str) -> bool:
         return session_id in self._active

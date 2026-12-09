@@ -36,6 +36,7 @@ class DriverSession:
     risk_category: str | None = None
     sample_count: int = 0
     duration_seconds: float = 0.0
+    driver_id: str | None = None  # owner account (PBI #26 / UC11: drivers only see their own trips)
 
     def to_dict(self) -> dict[str, object]:
         """转成 camelCase 字典（API / 存储层共用，时间 ISO 8601）。"""
@@ -53,4 +54,5 @@ class DriverSession:
             "riskCategory": self.risk_category,
             "sampleCount": self.sample_count,
             "durationSeconds": self.duration_seconds,
+            "driverId": self.driver_id,
         }
