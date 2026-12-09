@@ -19,6 +19,7 @@ Wiring (integrator, in app/main.py):
     from app.api import vehicles
     app.include_router(vehicles.router)
 
+Vehicles are owned by the account's ``driverId`` (resolved through AuthService).
 Storage is in-memory for Sprint 1; a Mongo store only needs the same
 methods as ``InMemoryVehicleStore`` and can be swapped in with
 ``app.dependency_overrides[vehicles.get_vehicle_store]``.
@@ -101,29 +102,32 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"message": message})
 
 
-def get_current_driver_id(x_auth_token: str | None = Header(default=None)) -> str:
-    """Resolve the signed-in driver from ``X-Auth-Token``.
+def get_current_driver_id(request: Request, x_auth_token: str | None = Header(default=None)) -> str:
+    """Resolve the signed-in driver's id from ``X-Auth-Token``.
 
-    Uses ``app.core.security.resolve_driver_id(token)`` once Olawale's auth
-    module (#14) lands. Until then the token itself is treated as the driver
-    id so the endpoints can be exercised in Sprint 1 - replace before demo.
+    Uses the app's AuthService (``app.state.auth``, PBI #22) so vehicles belong
+    to the driver account and survive sign-out/sign-in. Without an AuthService
+    (router-only unit tests) the token itself stands in for the driver id.
     """
     token = (x_auth_token or "").strip()
     if not token:
         raise ApiError(401, "Sign in required.")
-    try:
-        from app.core.security import resolve_driver_id  # type: ignore[attr-defined]
-    except ImportError:
+    auth = getattr(request.app.state, "auth", None)
+    lookup = getattr(auth, "get_session", None)
+    if not callable(lookup):
         return token
-    driver_id = resolve_driver_id(token)
-    if not driver_id:
-        raise ApiError(401, "Session expired or invalid. Please sign in again.")
-    return str(driver_id)
-
-
-def _driver_or_error(x_auth_token: str | None = Header(default=None)) -> str | JSONResponse:
     try:
-        return get_current_driver_id(x_auth_token)
+        session = lookup(token)
+    except Exception:
+        raise ApiError(503, "Authentication service unavailable.")
+    if session is None:
+        raise ApiError(401, "Session expired or invalid. Please sign in again.")
+    return str(session.driver_id)
+
+
+def _driver_or_error(request: Request, x_auth_token: str | None = Header(default=None)) -> str | JSONResponse:
+    try:
+        return get_current_driver_id(request, x_auth_token)
     except ApiError as exc:
         return _error(exc.status, exc.message)
 

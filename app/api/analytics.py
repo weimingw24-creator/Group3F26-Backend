@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from app.models.session import DriverSession
 from app.models.snapshot import ScoreSnapshot
+from app.api import vehicles
 from app.services.session_engine import SessionEngine
 
 _logger = logging.getLogger(__name__)
@@ -131,17 +132,49 @@ def _snapshot_payload(snapshot: ScoreSnapshot | None) -> dict[str, Any] | None:
 # ---------------------------------------------------------------- 接口
 
 
+EMPLOYEE_ROLE = "Employee"
+
+
+def _is_employee(account: AuthSession) -> bool:
+    return str(getattr(account, "role", "")).lower() == EMPLOYEE_ROLE.lower()
+
+
+async def _require_trip_access(engine: SessionEngine, session_id: str, account: AuthSession) -> DriverSession:
+    """PBI #26 / UC11: a driver may only touch their own trips; employees may see all.
+
+    Someone else's trip answers 404 (same as a missing one) so ids can't be probed.
+    """
+    trip = await engine.get_session(session_id)
+    if trip is None or (not _is_employee(account) and trip.driver_id != account.driver_id):
+        raise HTTPException(status_code=404, detail="Trip not found.")
+    return trip
+
+
 @router.post("/start")
 async def start_session(
     payload: StartSessionRequest,
-    request: Request,
-    token: str = Depends(require_token),
+    account: AuthSession = Depends(require_session),
     engine: SessionEngine = Depends(get_engine),
+    vehicle_store: vehicles.VehicleStore = Depends(vehicles.get_vehicle_store),
 ) -> dict[str, Any]:
-    """开始一次行程，返回 session + 初始评分快照。"""
-    driver = payload.resolved_driver() or _driver_for_token(request, token) or "Driver"
+    """开始一次行程，返回 session + 初始评分快照。
 
-    trip = await engine.start_session(driver, payload.vehicleId, payload.vehicleLabel)
+    The driver comes from the signed-in account, not the request body, and a
+    vehicle must belong to that driver (PBI #15 AC7).
+    """
+    vehicle_label = payload.vehicleLabel
+    if payload.vehicleId:
+        vehicle = vehicles.get_owned_vehicle(vehicle_store, account.driver_id, payload.vehicleId)
+        if vehicle is None:
+            raise HTTPException(status_code=404, detail="Vehicle not found.")
+        vehicle_label = vehicle.label
+
+    trip = await engine.start_session(
+        account.name or "Driver",
+        payload.vehicleId,
+        vehicle_label,
+        driver_id=account.driver_id,
+    )
     latest = await engine.get_latest(trip.session_id)
     return {
         "session": _session_payload(trip),
@@ -154,9 +187,10 @@ async def start_session(
 async def advance(
     session_id: str,
     engine: SessionEngine = Depends(get_engine),
-    token: str = Depends(require_token),
+    account: AuthSession = Depends(require_session),
 ) -> dict[str, Any]:
     """推进一秒（前端轮询此接口），返回最新评分。"""
+    await _require_trip_access(engine, session_id, account)
     snapshot = await engine.advance(session_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Trip not found or already ended.")
@@ -171,9 +205,10 @@ async def advance(
 async def end_session(
     session_id: str,
     engine: SessionEngine = Depends(get_engine),
-    token: str = Depends(require_token),
+    account: AuthSession = Depends(require_session),
 ) -> dict[str, Any]:
     """结束行程，返回最终 session 与评分。"""
+    await _require_trip_access(engine, session_id, account)
     trip = await engine.end_session(session_id)
     if trip is None:
         raise HTTPException(status_code=404, detail="Trip not found or already ended.")
@@ -189,9 +224,10 @@ async def end_session(
 async def latest(
     session_id: str,
     engine: SessionEngine = Depends(get_engine),
-    token: str = Depends(require_token),
+    account: AuthSession = Depends(require_session),
 ) -> dict[str, Any]:
     """单个行程的最新评分。"""
+    await _require_trip_access(engine, session_id, account)
     snapshot = await engine.get_latest(session_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="No snapshot found.")
@@ -200,14 +236,15 @@ async def latest(
 
 @router.get("/history")
 async def history(
-    request: Request,
     limit: int = Query(default=20, ge=1, le=100),
     engine: SessionEngine = Depends(get_engine),
-    token: str = Depends(require_token),
+    account: AuthSession = Depends(require_session),
 ) -> dict[str, Any]:
-    """最近行程列表。AuthService 未接入时返回全部（演示用）。"""
-    driver = _driver_for_token(request, token)
-    sessions = await engine.get_recent_sessions(limit, driver)
+    """最近行程列表 (PBI #26)：司机只看自己的行程，员工看全部（UC11）。"""
+    if _is_employee(account):
+        sessions = await engine.get_recent_sessions(limit)
+    else:
+        sessions = await engine.get_recent_sessions(limit, driver_id=account.driver_id)
     return {
         "sessions": [_session_payload(s) for s in sessions],
         "storageMode": engine.storage_mode,

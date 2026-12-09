@@ -67,6 +67,7 @@ def session_to_doc(session: DriverSession) -> dict[str, Any]:
         "riskCategory": session.risk_category,
         "sampleCount": session.sample_count,
         "durationSeconds": session.duration_seconds,
+        "driverId": session.driver_id,
     }
 
 
@@ -85,6 +86,7 @@ def session_from_doc(doc: dict[str, Any]) -> DriverSession:
         risk_category=doc.get("riskCategory"),
         sample_count=int(doc.get("sampleCount", 0)),
         duration_seconds=float(doc.get("durationSeconds", 0.0)),
+        driver_id=doc.get("driverId"),
     )
 
 
@@ -151,13 +153,22 @@ class InMemoryScoreStorage:
             doc = self._snapshots.get(session_id)
         return snapshot_from_doc(doc) if doc else None
 
+    def get_session(self, session_id: str) -> DriverSession | None:
+        with self._lock:
+            doc = self._sessions.get(session_id)
+        return session_from_doc(doc) if doc else None
+
     def get_recent_sessions(
-        self, limit: int = DEFAULT_HISTORY_LIMIT, driver_name: str | None = None
+        self,
+        limit: int = DEFAULT_HISTORY_LIMIT,
+        driver_name: str | None = None,
+        driver_id: str | None = None,
     ) -> list[DriverSession]:
         with self._lock:
             docs = [
                 d for d in self._sessions.values()
-                if driver_name is None or d["driverName"] == driver_name
+                if (driver_name is None or d["driverName"] == driver_name)
+                and (driver_id is None or d.get("driverId") == driver_id)
             ]
         docs.sort(key=lambda d: d["startedAt"], reverse=True)
         return [session_from_doc(d) for d in docs[: _clamp_limit(limit)]]
@@ -184,6 +195,7 @@ class MongoScoreStorage:
     def ensure_indexes(self) -> None:
         self._sessions.create_index("sessionId", unique=True)
         self._sessions.create_index([("driverName", 1), ("startedAt", -1)])
+        self._sessions.create_index([("driverId", 1), ("startedAt", -1)])
         self._sessions.create_index([("startedAt", -1)])
         self._snapshots.create_index("sessionId", unique=True)
         self._snapshots.create_index([("recordedAt", -1)])
@@ -200,10 +212,21 @@ class MongoScoreStorage:
         doc = self._snapshots.find_one({"sessionId": session_id}, {"_id": 0})
         return snapshot_from_doc(doc) if doc else None
 
+    def get_session(self, session_id: str) -> DriverSession | None:
+        doc = self._sessions.find_one({"sessionId": session_id}, {"_id": 0})
+        return session_from_doc(doc) if doc else None
+
     def get_recent_sessions(
-        self, limit: int = DEFAULT_HISTORY_LIMIT, driver_name: str | None = None
+        self,
+        limit: int = DEFAULT_HISTORY_LIMIT,
+        driver_name: str | None = None,
+        driver_id: str | None = None,
     ) -> list[DriverSession]:
-        query = {} if driver_name is None else {"driverName": driver_name}
+        query: dict[str, Any] = {}
+        if driver_name is not None:
+            query["driverName"] = driver_name
+        if driver_id is not None:
+            query["driverId"] = driver_id
         cursor = self._sessions.find(query, {"_id": 0}).sort("startedAt", -1).limit(_clamp_limit(limit))
         return [session_from_doc(d) for d in cursor]
 
