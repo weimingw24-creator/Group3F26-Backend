@@ -1,6 +1,6 @@
 """Driver API controller.
 
-Azure DevOps Task AB#54.
+Azure DevOps AB#54 and AB#30.
 """
 
 from fastapi import (
@@ -23,6 +23,7 @@ from pymongo.errors import PyMongoError
 from app.deps import (
     get_driver_service,
     require_employee,
+    require_session,
 )
 
 from app.services.auth import AuthSession
@@ -106,6 +107,7 @@ def register_driver(
 
 
 @router.get("")
+@router.get("/list")
 def list_drivers(
     employee: AuthSession = Depends(
         require_employee
@@ -114,6 +116,8 @@ def list_drivers(
         get_driver_service
     ),
 ):
+    """Return the driver list to employees only."""
+
     try:
         drivers = service.list_drivers()
 
@@ -134,13 +138,28 @@ def list_drivers(
 @router.get("/{driver_id}")
 def get_driver(
     driver_id: str,
-    employee: AuthSession = Depends(
-        require_employee
+    session: AuthSession = Depends(
+        require_session
     ),
     service: DriverService = Depends(
         get_driver_service
     ),
 ):
+    """Employees can view drivers.
+
+    Drivers can only view their own profile.
+    """
+
+    if session.role != "Employee":
+        if (
+            session.role != "Driver"
+            or session.driver_id != driver_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied.",
+            )
+
     try:
         driver = service.get_driver(driver_id)
 
