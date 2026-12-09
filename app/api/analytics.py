@@ -6,6 +6,7 @@
     POST /api/analytics/start            开始行程（可选车辆）
     GET  /api/analytics/advance/{id}     推进一秒，返回最新评分
     POST /api/analytics/end/{id}         结束行程，返回最终评分
+    GET  /api/analytics/latest           调用者最新一次快照（PBI #26）
     GET  /api/analytics/latest/{id}      单个行程的最新评分
     GET  /api/analytics/history          最近行程（员工全部 / 司机仅自己）
 
@@ -216,6 +217,30 @@ async def end_session(
     return {
         "session": _session_payload(trip),
         "latest": _snapshot_payload(latest),
+        "storageMode": engine.storage_mode,
+    }
+
+
+@router.get("/latest")
+async def latest_for_caller(
+    engine: SessionEngine = Depends(get_engine),
+    account: AuthSession = Depends(require_session),
+) -> dict[str, Any]:
+    """PBI #26: the caller's newest snapshot (an Employee gets the newest of any driver).
+
+    Returns the trip it belongs to as well, so the app can label it.
+    """
+    if _is_employee(account):
+        recent = await engine.get_recent_sessions(1)
+    else:
+        recent = await engine.get_recent_sessions(1, driver_id=account.driver_id)
+    trip = recent[0] if recent else None
+    snapshot = await engine.get_latest(trip.session_id) if trip else None
+    if trip is None or snapshot is None:
+        raise HTTPException(status_code=404, detail="No trips recorded yet.")
+    return {
+        "session": _session_payload(trip),
+        "snapshot": _snapshot_payload(snapshot),
         "storageMode": engine.storage_mode,
     }
 
