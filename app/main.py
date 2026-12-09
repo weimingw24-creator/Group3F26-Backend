@@ -17,6 +17,10 @@ PR #3）。该模块尚未合并时退化为本文件的进程内存储，保证
 from __future__ import annotations
 
 import logging
+import os
+from contextlib import asynccontextmanager
+from pymongo import MongoClient
+from pymongo.errors import PyMongoError
 import threading
 from typing import Any
 
@@ -26,6 +30,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.analytics import router as analytics_router
+from app.api.drivers import router as drivers_router
+from app.api.auth import router as auth_router
+from app.services.drivers import DriverService
+from app.services.auth import AuthService
 from app.core.scoring import ScoringService
 from app.models.session import DriverSession
 from app.models.snapshot import ScoreSnapshot
@@ -91,8 +99,67 @@ def build_storage() -> Any:
     return storage
 
 
-def create_app() -> FastAPI:
-    app = FastAPI(title="Driver Analytics System API", version="0.1.0")
+def create_app(driver_collection=None) -> FastAPI:
+
+    mongo_client = None
+
+    @asynccontextmanager
+    async def lifespan(application):
+        try:
+            yield
+        finally:
+            if mongo_client is not None:
+                mongo_client.close()
+
+    app = FastAPI(
+        title="Driver Analytics System API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    app.state.driver_service = None
+    app.state.auth = None
+
+    try:
+        if driver_collection is None:
+            uri = os.getenv("MONGODB_URI")
+
+            if uri:
+                mongo_client = MongoClient(
+                    uri,
+                    serverSelectionTimeoutMS=2000,
+                    tz_aware=True,
+                )
+                mongo_client.admin.command("ping")
+
+                database = mongo_client[
+                    os.getenv(
+                        "MONGODB_DB",
+                        "driver_analytics",
+                    )
+                ]
+
+                driver_collection = database["drivers"]
+
+        if driver_collection is not None:
+            app.state.driver_service = DriverService(
+                driver_collection
+            )
+            app.state.auth = AuthService(
+                app.state.driver_service
+            )
+        else:
+            _logger.warning("Driver database not configured.")
+
+    except PyMongoError:
+        if mongo_client is not None:
+            mongo_client.close()
+            mongo_client = None
+
+        app.state.driver_service = None
+        app.state.auth = None
+        _logger.warning("Driver database unavailable.")
+
 
     storage = build_storage()
     gps = MockGpsDataService()
@@ -118,6 +185,8 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(analytics_router)
+    app.include_router(drivers_router)
+    app.include_router(auth_router)
 
     @app.exception_handler(HTTPException)
     async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:

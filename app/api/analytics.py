@@ -34,7 +34,8 @@ _logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
-TOKEN_HEADER = "X-Auth-Token"
+from app.deps import TOKEN_HEADER, require_session
+from app.services.auth import AuthSession
 
 
 # ---------------------------------------------------------------- 依赖
@@ -48,16 +49,19 @@ def get_engine(request: Request) -> SessionEngine:
     return engine
 
 
-async def require_token(
-    x_auth_token: str | None = Header(default=None, alias=TOKEN_HEADER),
+def require_token(
+    session: AuthSession = Depends(require_session),
+    x_auth_token: str | None = Header(
+        default=None,
+        alias=TOKEN_HEADER,
+    ),
 ) -> str:
-    """校验 `X-Auth-Token` 存在且非空。
-
-    TODO（#52 AuthService 合并后）：换成查 AuthService 的真实会话，
-    并按角色限制司机只能看自己的行程。
-    """
-    if not x_auth_token or not x_auth_token.strip():
-        raise HTTPException(status_code=401, detail="Sign in to use the analytics API.")
+    """Require a valid authenticated session."""
+    if not x_auth_token:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required.",
+        )
     return x_auth_token
 
 
