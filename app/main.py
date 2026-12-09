@@ -35,6 +35,11 @@ from app.api.auth import router as auth_router
 from app.api.vehicles import router as vehicles_router
 from app.services.drivers import DriverService
 from app.services.auth import AuthService
+from app.db.drivers import (
+    InMemoryDriverCollection,
+    demo_employee_from_env,
+    seed_demo_employee,
+)
 from app.core.scoring import ScoringService
 from app.models.session import DriverSession
 from app.models.snapshot import ScoreSnapshot
@@ -142,24 +147,26 @@ def create_app(driver_collection=None) -> FastAPI:
 
                 driver_collection = database["drivers"]
 
-        if driver_collection is not None:
-            app.state.driver_service = DriverService(
-                driver_collection
-            )
-            app.state.auth = AuthService(
-                app.state.driver_service
-            )
-        else:
-            _logger.warning("Driver database not configured.")
-
     except PyMongoError:
         if mongo_client is not None:
             mongo_client.close()
             mongo_client = None
+        driver_collection = None
+        _logger.warning("Driver database unavailable; using in-memory driver store.")
 
-        app.state.driver_service = None
-        app.state.auth = None
-        _logger.warning("Driver database unavailable.")
+    if driver_collection is None:
+        driver_collection = InMemoryDriverCollection()
+        _logger.warning("Driver database not configured; using in-memory driver store.")
+
+    app.state.driver_service = DriverService(driver_collection)
+    app.state.auth = AuthService(app.state.driver_service)
+
+    demo = demo_employee_from_env()
+    seed_demo_employee(
+        driver_collection,
+        email=demo["email"],
+        password=demo["password"],
+    )
 
 
     storage = build_storage()
