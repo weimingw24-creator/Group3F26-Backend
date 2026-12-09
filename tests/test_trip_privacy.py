@@ -133,3 +133,55 @@ def test_employee_sees_every_drivers_trips(env):
     ids = {s["sessionId"] for s in client.get("/api/analytics/history", headers=staff).json()["sessions"]}
     assert {a, b} <= ids
     assert client.get(f"/api/analytics/latest/{a}", headers=staff).status_code == 200
+
+
+# ------------------------------------------------ PBI #26: GET /api/analytics/latest
+
+
+def test_latest_without_trips_is_404(env):
+    app, client = env
+    r = client.get("/api/analytics/latest", headers=login(app, "alice@example.com"))
+    assert r.status_code == 404
+    assert r.json() == {"message": "No trips recorded yet."}
+
+
+def test_latest_returns_callers_newest_snapshot(env):
+    app, client = env
+    alice, bob = login(app, "alice@example.com"), login(app, "bob@example.com")
+    first = start(client, alice).json()["session"]["sessionId"]
+    client.post(f"/api/analytics/end/{first}", headers=alice)
+    newest = start(client, alice).json()["session"]["sessionId"]
+    for _ in range(3):
+        client.get(f"/api/analytics/advance/{newest}", headers=alice)
+    start(client, bob)  # bob's newer trip must not leak into alice's answer
+
+    body = client.get("/api/analytics/latest", headers=alice).json()
+    assert body["session"]["sessionId"] == newest
+    assert body["snapshot"]["sessionId"] == newest
+    assert body["snapshot"]["sampleCount"] >= 3
+
+
+def test_latest_for_employee_is_newest_of_anyone(env):
+    app, client = env
+    start(client, login(app, "alice@example.com"))
+    bobs = start(client, login(app, "bob@example.com")).json()["session"]["sessionId"]
+    staff = login(app, DEMO_EMPLOYEE_EMAIL, DEMO_EMPLOYEE_PASSWORD)
+    assert client.get("/api/analytics/latest", headers=staff).json()["session"]["sessionId"] == bobs
+
+
+def test_history_rows_have_the_fields_the_story_needs(env):
+    """#26 acceptance: each row shows final score, category, duration, sample count and vehicle."""
+    app, client = env
+    alice = login(app, "alice@example.com")
+    car = add_vehicle(client, alice, "AAA 111")
+    trip = start(client, alice, vehicleId=car["vehicleId"]).json()["session"]["sessionId"]
+    for _ in range(4):
+        client.get(f"/api/analytics/advance/{trip}", headers=alice)
+    client.post(f"/api/analytics/end/{trip}", headers=alice)
+
+    row = client.get("/api/analytics/history", headers=alice).json()["sessions"][0]
+    assert row["finalScore"] is not None
+    assert row["riskCategory"] in {"Low", "Medium", "High"}
+    assert row["durationSeconds"] >= 0
+    assert row["sampleCount"] >= 4
+    assert row["vehicleLabel"] == car["label"]
