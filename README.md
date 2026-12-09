@@ -43,7 +43,31 @@ Group3F26-Backend/
 | `scripts/` | #35 | Bashiru |
 | `docs/` | #38 | Bashiru |
 
-## 本地运行（占位，代码落地后补全）
+## 本地运行 / Run locally
+
+### One command: API + app (PBI #34)
+
+Clone both repos into the same folder:
+
+```
+some-folder/
+├── Group3F26-Backend/
+└── -Group3F26-Frontend/
+```
+
+Then, from `Group3F26-Backend` (Python 3.11+ and Node 20+):
+
+```bash
+python scripts/run_stack.py          # API + Expo menu (press w for web, or scan the QR with Expo Go)
+python scripts/run_stack.py --web    # API + app opened in the browser
+python scripts/run_stack.py --api-only
+```
+
+The script installs anything that's missing, waits until the API is healthy, then starts the app pointed at it. On a phone, the app uses your computer's Wi-Fi IP address automatically. Ctrl+C stops both. MongoDB is optional: without it, everything is kept in memory until you stop the servers.
+
+Demo staff login: `employee@conestoga.ca` / `DemoPass1!`. Drivers can register through `POST /api/drivers/register`.
+
+### API only, manually
 
 ```bash
 python -m venv .venv
