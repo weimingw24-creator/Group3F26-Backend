@@ -26,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.analytics import router as analytics_router
+from app.api.vehicles import router as vehicles_router
 from app.core.scoring import ScoringService
 from app.models.session import DriverSession
 from app.models.snapshot import ScoreSnapshot
@@ -118,6 +119,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(analytics_router)
+    app.include_router(vehicles_router)  # AB#57 / PBI #15
 
     @app.exception_handler(HTTPException)
     async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
