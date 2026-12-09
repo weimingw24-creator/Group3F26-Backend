@@ -205,3 +205,73 @@ def test_logout(client):
     )
 
     assert response.status_code == 401
+
+
+def test_employee_list_endpoint(client):
+    register(client)
+
+    response = client.get(
+        "/api/drivers/list",
+        headers=login(client, employee=True),
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()["drivers"]) == 1
+
+    for driver in response.json()["drivers"]:
+        assert "passwordHash" not in driver
+        assert "password_hash" not in driver
+
+
+def test_driver_cannot_access_list(client):
+    register(client)
+
+    response = client.get(
+        "/api/drivers/list",
+        headers=login(client),
+    )
+
+    assert response.status_code == 403
+
+
+def test_unauthenticated_list(client):
+    response = client.get("/api/drivers/list")
+
+    assert response.status_code == 401
+
+
+def test_driver_can_view_own_profile(client):
+    driver = register(client).json()["driver"]
+
+    response = client.get(
+        f"/api/drivers/{driver['driverId']}",
+        headers=login(client),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["driver"]["driverId"] == driver["driverId"]
+    assert "passwordHash" not in response.json()["driver"]
+
+
+def test_driver_cannot_view_other_driver(client):
+    register(client)
+
+    second = client.post(
+        "/api/drivers/register",
+        json={
+            "fullName": "Second Driver",
+            "email": "second@example.com",
+            "password": "SecondPassword123",
+        },
+    )
+
+    assert second.status_code == 201
+
+    other_id = second.json()["driver"]["driverId"]
+
+    response = client.get(
+        f"/api/drivers/{other_id}",
+        headers=login(client),
+    )
+
+    assert response.status_code == 403
